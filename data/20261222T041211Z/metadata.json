@@ -1,0 +1,14 @@
+{
+  "collected_utc": "2026-12-22T04:12:11.517515+00:00",
+  "source": "NASA FIRMS VIIRS_NOAA20_NRT",
+  "region": "한반도 남부",
+  "bounds_west_south_east_north": [
+    124.0,
+    33.0,
+    132.0,
+    39.0
+  ],
+  "days": 3,
+  "observation_count": 79,
+  "source_url": "https://firms.modaps.eosdis.nasa.gov/"
+}

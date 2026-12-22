@@ -1,0 +1,37 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"></head>
+<body style="margin:0;overflow:hidden"><script>
+const send = (type, extra={}) => window.parent.postMessage({isStreamlitMessage:true,type,...extra}, "*");
+let requested = false;
+const update = value => send("streamlit:setComponentValue", {value, dataType:"json"});
+function scrollToPageStart() {
+  try {
+    const page = window.parent;
+    if (page.__fireScopeEntryHandled) return;
+    page.__fireScopeEntryHandled = true;
+    page.history.scrollRestoration = "manual";
+    if (page.location.hash) page.history.replaceState(page.history.state, "", page.location.pathname + page.location.search);
+    const top = () => {
+      page.document.querySelectorAll('[data-testid="stMain"], [data-testid="stAppViewContainer"]').forEach(el => {el.scrollTop = 0;});
+      page.document.documentElement.scrollTop = 0;
+      page.document.body.scrollTop = 0;
+      page.scrollTo(0, 0);
+    };
+    top();
+    page.requestAnimationFrame(top);
+    page.setTimeout(top, 250);
+  } catch (_) { /* The host may restrict access to the parent page. */ }
+}
+scrollToPageStart();
+window.addEventListener("message", event => {
+  if (event.source !== window.parent || event.data.type !== "streamlit:render") return;
+  send("streamlit:setFrameHeight", {height:1});
+  if (requested || event.data.args.current) return;
+  requested = true;
+  if (!navigator.geolocation) { update({status:"error"}); return; }
+  navigator.geolocation.getCurrentPosition(position => {
+    update({status:"ok", lat:position.coords.latitude, lon:position.coords.longitude});
+  }, () => update({status:"error"}), {enableHighAccuracy:false, timeout:15000, maximumAge:300000});
+});
+send("streamlit:componentReady", {apiVersion:1});
+send("streamlit:setFrameHeight", {height:1});
+</script></body></html>

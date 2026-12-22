@@ -1,0 +1,46 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><style>
+* {box-sizing:border-box} body {margin:0;font:14px -apple-system,BlinkMacSystemFont,"Noto Sans KR",sans-serif;color:#172c46}
+#slides {display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:3px 2px 9px;scrollbar-width:thin;scrollbar-color:#a9bfc4 transparent}
+.card {flex:0 0 300px;max-width:90%;min-height:124px;scroll-snap-align:start;text-align:left;border:1px solid #cbd7e5;border-left:4px solid #bd3940;border-radius:5px;background:#fff;padding:13px 15px;color:#172c46;cursor:pointer;font:inherit;line-height:1.5}
+.card:hover,.card:focus-visible {border-color:#2864ab;background:#f0f5fc}
+.title {display:block;color:#ad3525;font-weight:700;font-size:15px;margin-bottom:4px}
+.detail {display:block;font-size:12px;color:#52647a}.action {display:block;font-size:12px;color:#1759a6;margin-top:5px}
+</style></head><body><div id="slides" aria-label="주의 지점 슬라이드"></div><script>
+const send = (type, extra={}) => window.parent.postMessage({isStreamlitMessage:true,type,...extra}, "*");
+const slides = document.getElementById("slides");
+let signature = "", down = null, dragged = false;
+function render(cards) {
+  const next = JSON.stringify(cards);
+  if (next === signature) return;
+  signature = next;
+  const previousScroll = slides.scrollLeft;
+  slides.replaceChildren();
+  for (const card of cards) {
+    const button = document.createElement("button"); button.className="card";
+    const title = document.createElement("span"); title.className="title"; title.textContent="🔴 주의! " + card.district;
+    const detail = document.createElement("span"); detail.className="detail"; detail.textContent=card.detail;
+    const coords = document.createElement("span"); coords.className="detail"; coords.textContent=card.coords;
+    const action = document.createElement("span"); action.className="action"; action.textContent="지도에서 500m 보기 ↗";
+    button.append(title, detail, coords, action);
+    button.onclick = () => {
+      if (dragged) { dragged=false; return; }
+      send("streamlit:setComponentValue", {dataType:"json", value:{id:card.id, nonce:Date.now()+Math.random()}});
+    };
+    slides.append(button);
+  }
+  slides.scrollLeft = previousScroll;
+}
+slides.addEventListener("pointerdown", e => {if(e.pointerType === "mouse") {down={x:e.clientX, scroll:slides.scrollLeft}; dragged=false;}});
+slides.addEventListener("pointermove", e => {
+  if (!down || e.pointerType !== "mouse") return;
+  const delta = e.clientX-down.x;
+  if (Math.abs(delta)>5) {dragged=true; slides.setPointerCapture(e.pointerId); slides.style.scrollSnapType="none"; slides.scrollLeft=down.scroll-delta;}
+});
+function endDrag() {down=null; slides.style.scrollSnapType="x mandatory"; if(dragged) setTimeout(()=>{dragged=false;},50);}
+slides.addEventListener("pointerup",endDrag); slides.addEventListener("pointercancel",endDrag);
+window.addEventListener("message", e => {
+  if(e.source !== window.parent || e.data.type !== "streamlit:render") return;
+  render(e.data.args.cards || []); send("streamlit:setFrameHeight", {height:160});
+});
+send("streamlit:componentReady", {apiVersion:1}); send("streamlit:setFrameHeight", {height:160});
+</script></body></html>
