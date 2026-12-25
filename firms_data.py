@@ -46,7 +46,7 @@ def prepare_observations(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _fetch_firms_window(key: str, bounds: tuple, days: int, start_date=None,
-                        source="VIIRS_NOAA20_NRT") -> pd.DataFrame:
+                        source="VIIRS_NOAA21_NRT") -> pd.DataFrame:
     area = ",".join(str(value) for value in bounds)
     url = f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/{key}/{source}/{area}/{days}"
     if start_date:
@@ -69,14 +69,15 @@ def _fetch_firms_window(key: str, bounds: tuple, days: int, start_date=None,
     return prepare_observations(frame)
 
 
-def fetch_firms(key: str, bounds: tuple, days: int) -> pd.DataFrame:
+def fetch_firms(key: str, bounds: tuple, days: int,
+                source="VIIRS_NOAA21_NRT") -> pd.DataFrame:
     if not key:
         raise FirmsError("FIRMS MAP_KEY가 설정되지 않았습니다.")
     if days < 1:
         raise FirmsError("조회 기간은 1일 이상이어야 합니다.")
     # NASA accepts at most five days per Area API request.
     if days <= 5:
-        return _fetch_firms_window(key, bounds, days)
+        return _fetch_firms_window(key, bounds, days, source=source)
     today = datetime.now(timezone.utc).date()
     frames = []
     remaining = days
@@ -84,7 +85,7 @@ def fetch_firms(key: str, bounds: tuple, days: int) -> pd.DataFrame:
     while remaining:
         size = min(5, remaining)
         start = end - timedelta(days=size - 1)
-        frame = _fetch_firms_window(key, bounds, size, start)
+        frame = _fetch_firms_window(key, bounds, size, start, source)
         if not frame.empty:
             frames.append(frame)
         remaining -= size
@@ -111,7 +112,7 @@ def sample_observations(bounds: tuple, days: int) -> pd.DataFrame:
         if bounds[0] <= lon <= bounds[2] and bounds[1] <= lat <= bounds[3]:
             rows.append({
                 "latitude": lat, "longitude": lon, "frp": frp,
-                "confidence": confidence, "satellite": "N20",
+                "confidence": confidence, "satellite": "N21",
                 "acq_date": time.strftime("%Y-%m-%d"), "acq_time": time.strftime("%H%M"),
             })
     return prepare_observations(pd.DataFrame(rows)) if rows else pd.DataFrame()

@@ -6,22 +6,16 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
-from alerts import ROOT, heartbeat, poll_region, watches
+from alerts import ROOT, heartbeat, poll_enabled
 
 
 def main():
     load_dotenv(ROOT / ".env")
-    print("FireScope 감시 작업 시작. 대시보드에서 관심 지역을 활성화하세요.", flush=True)
+    print("FireScope 감시 작업 시작. 대시보드에서 시·군·구 감시 지역을 활성화하세요.", flush=True)
     try:
         while True:
             heartbeat()
-            for region, watch in watches().items():
-                if not watch["enabled"]:
-                    continue
-                heartbeat()
-                result = poll_region(region)
-                if result is None:
-                    continue
+            for result in poll_enabled():
                 stamp = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M")
                 if "error" in result:
                     print(f"{stamp} {result['region']} · {result['error']}", flush=True)

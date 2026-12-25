@@ -4,13 +4,15 @@ import os
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 import streamlit as st
 
 from firms_data import FirmsError
 from forest_data import ForestError, fetch_recent_forest_events
-from incident_firms import fetch_incident_firms
+from incident_firms import fetch_noaa21_for_events, match_incident_firms
 from official_view import render_official_location, resolve_official_location
-from safetydata_data import SafetyDataError, fetch_safety_events
+from safety_cache import get_safety_page
+from safetydata_data import SafetyDataError
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -18,9 +20,8 @@ def cached_forest(key):
     return fetch_recent_forest_events(key, 10)
 
 
-@st.cache_data(ttl=300, show_spinner=False, max_entries=128)
 def cached_safety(key, start, end, page):
-    return fetch_safety_events(key, start, end, page)
+    return get_safety_page(key, start, end, page)
 
 
 def render_safety_records(key):
@@ -31,13 +32,14 @@ def render_safety_records(key):
         st.info("조회 시작일과 종료일을 선택하세요.")
         return [], None
     start, end = dates
-    _, total = cached_safety(key, start, end, 1)
+    _, total, _ = cached_safety(key, start, end, 1)
     pages = max(1, (total + 9) // 10)
     st.caption(f"행안부 산불정보 · 총 {total:,}건 · 한국 시간")
     page_key = f"safety_page_{start}_{end}"
     page = min(st.session_state.get(page_key, 1), pages)
     st.session_state[page_key] = page
-    events = cached_safety(key, start, end, page)[0]
+    events, _, from_cache = cached_safety(key, start, end, page)
+    st.caption("서버에 저장된 조회 결과입니다." if from_cache else "API에서 조회한 결과를 서버에 저장했습니다.")
     return events, (page, pages, page_key)
 
 
@@ -60,31 +62,33 @@ def render_safety_pagination(pagination):
                    type="tertiary", on_click=set_safety_page, args=(page_key, target))
 
 
-@st.cache_data(ttl=900, show_spinner=False, max_entries=100)
-def cached_incident_firms(key, lat, lon, occurred):
-    return fetch_incident_firms(key, lat, lon, occurred)
+@st.cache_data(ttl=300, show_spinner=False, max_entries=64)
+def cached_noaa21_for_events(key, event_specs, bounds):
+    return fetch_noaa21_for_events(key, event_specs, bounds)
 
 
-def render_thermal_records(event, location):
+def render_thermal_records(event, location, frame, unavailable):
     st.markdown("#### 전후 시점 조회")
-    st.caption("선택한 공식 발생 시각 전후 24시간, 추정 위치 반경 10km")
     if not location:
         st.info("위치 후보 또는 좌표가 있어야 열감지 기록을 조회할 수 있습니다.")
         return
-    threshold = st.number_input("최소 FRP(MW)", min_value=0.0, value=10.0, step=5.0,
-                                key="timeline_frp")
-    try:
-        with st.spinner("해당 시점의 FIRMS 관측을 조회하는 중입니다."):
-            frame, unavailable = cached_incident_firms(
-                os.getenv("FIRMS_MAP_KEY", "").strip(), location["lat"], location["lon"], event["occurred"]
-            )
-    except FirmsError as exc:
-        st.error(str(exc))
-        return
+    st.caption("NOAA-21 · 발생 시각 전후 24시간 · 기준점 반경 10km · FRP 0 초과")
     if unavailable:
         st.caption(f"FIRMS 제공 기간 밖인 UTC 날짜 {len(unavailable)}일은 조회에서 제외했습니다.")
+    frame = match_incident_firms(frame, location["lat"], location["lon"], event["occurred"])
     if not frame.empty:
-        frame = frame[frame["frp"] >= threshold]
+        before_count = int((frame["observed_kst"] < event["occurred"]).sum())
+        after_count = len(frame) - before_count
+        nearest = frame.loc[frame["distance_km"].idxmin()]
+        delta_minutes = int(abs((nearest["observed_kst"] - event["occurred"]).total_seconds()) // 60)
+        max_frp = frame["frp"].max()
+        frp_text = f"{max_frp:.1f} MW" if pd.notna(max_frp) else "정보 없음"
+        st.info(
+            f"조건에 맞는 NOAA-21 관측 {len(frame)}건 · 발생 전 {before_count}건 / 후 {after_count}건\n\n"
+            f"가장 가까운 관측: 위치 {nearest['distance_km']:.1f}km · 시각 차 {delta_minutes}분 · 최대 FRP {frp_text}"
+        )
+    else:
+        st.info("공식 발생 시각 전후 24시간·반경 10km 안에서 NOAA-21 열감지가 없습니다. 산불이 없었다는 뜻은 아닙니다.")
     for label, before in (("공식 발생 전", True), ("공식 발생 후", False)):
         st.markdown(f"**{label}**")
         if frame.empty:
@@ -96,18 +100,19 @@ def render_thermal_records(event, location):
         if rows.empty:
             st.caption("조건에 맞는 관측이 없습니다.")
             continue
-        table = rows[["observed_kst", "latitude", "longitude", "frp", "distance_km"]].head(50).copy()
+        table = rows[["observed_kst", "satellite", "latitude", "longitude", "frp", "distance_km"]].head(50).copy()
         table["observed_kst"] = table["observed_kst"].dt.strftime("%Y-%m-%d %H:%M")
         st.dataframe(table.rename(columns={
-            "observed_kst": "관측 시각(KST)", "latitude": "위도", "longitude": "경도",
+            "observed_kst": "관측 시각(KST)", "satellite": "위성", "latitude": "위도", "longitude": "경도",
             "frp": "FRP(MW)", "distance_km": "기준점 거리(km)",
         }), hide_index=True, use_container_width=True)
-    st.caption("주변 열감지에는 다른 열원이 포함될 수 있습니다. 동일 산불 여부는 확인되지 않았습니다.")
+    st.caption("9MW 표시는 이 조회의 매칭 기준에 포함되지 않습니다. 주변 열감지에는 다른 열원이 포함될 수 있어 동일 산불 여부는 확인되지 않습니다.")
 
 
 def render_timeline(frame, region, mode, map_days, cached_firms):
     st.divider()
-    st.subheader("최근 산불 시각 조회")
+    st.subheader("공식 산불 기록과 위성 관측 대조")
+    st.caption("공식 산불 기록 주변에서 NOAA-21 관측이 있었는지 확인합니다. 후보 대조 결과이며 동일 화재로 확정하지 않습니다.")
     left, right = st.columns(2, gap="large")
     selected_event = None
     location = None
@@ -127,15 +132,59 @@ def render_timeline(frame, region, mode, map_days, cached_firms):
                 else:
                     st.caption("산림청 통계 · 전국 최근 10건 · 한국 시간")
                     events = cached_forest(forest_key)
+                selected_matches = pd.DataFrame()
+                unavailable = []
                 if events:
-                    table = [{"발생 시각(KST)": event["occurred"].strftime("%Y-%m-%d %H:%M"),
-                              "발생 장소": event["address"], "원인": event["cause"]} for event in events]
-                    selection = st.dataframe(table, hide_index=True, use_container_width=True,
+                    located = [(event, float(event["lat"]), float(event["lon"]))
+                               for event in events if event.get("lat") is not None and event.get("lon") is not None]
+                    matchable = {}
+                    if located:
+                        event_specs = tuple((lat, lon, event["occurred"]) for event, lat, lon in located)
+                        bounds = (min(lon for _, _, lon in located) - 0.15,
+                                  min(lat for _, lat, _ in located) - 0.15,
+                                  max(lon for _, _, lon in located) + 0.15,
+                                  max(lat for _, lat, _ in located) + 0.15)
+                        try:
+                            with st.spinner("이 기록에 맞는 NOAA-21 관측을 확인하는 중입니다."):
+                                satellite_frame, unavailable = cached_noaa21_for_events(
+                                    os.getenv("FIRMS_MAP_KEY", "").strip(), event_specs, bounds
+                                )
+                            for event_index, event in enumerate(events):
+                                if event.get("lat") is None or event.get("lon") is None:
+                                    continue
+                                lat, lon = float(event["lat"]), float(event["lon"])
+                                matches = match_incident_firms(satellite_frame, lat, lon, event["occurred"])
+                                if not matches.empty:
+                                    matchable[event_index] = matches
+                        except FirmsError as exc:
+                            st.error(str(exc))
+
+                    st.caption("초록색 행은 NOAA-21 관측이 발생 전후 24시간·반경 10km 안에 있습니다. 초록색 행을 선택하면 상세 조회합니다.")
+                    full_table = pd.DataFrame([
+                        {"발생 시각(KST)": event["occurred"].strftime("%Y-%m-%d %H:%M"),
+                         "발생 장소": event["address"], "원인": event["cause"]}
+                        for event in events
+                    ])
+
+                    def color_matchable_rows(row):
+                        if row.name in matchable:
+                            return ["background-color: #e3f4e7; color: #183f25"] * len(row)
+                        return [""] * len(row)
+
+                    styled_table = full_table.style.apply(color_matchable_rows, axis=1)
+                    selection = st.dataframe(
+                        styled_table, hide_index=True, use_container_width=True,
                         on_select="rerun", selection_mode="single-row",
-                        key=f"official_rows_{source}_{events[0].get('id', events[0]['occurred'].isoformat())}")
-                    st.caption("기록을 선택하면 해당 위치와 발생 시각 전후를 조회합니다.")
+                        key=f"official_rows_{source}_{hash(tuple(event.get('id', event['occurred'].isoformat()) for event in events))}",
+                    )
                     if selection.selection.rows:
-                        selected_event = events[selection.selection.rows[0]]
+                        selected_index = selection.selection.rows[0]
+                        if selected_index in matchable:
+                            selected_event = events[selected_index]
+                            selected_matches = matchable[selected_index]
+                    st.caption(f"현재 페이지 공식 기록 {len(events)}건 중 {len(matchable)}건에서 발생 전후 24시간·반경 10km 내 NOAA-21 관측을 찾았습니다. 나머지는 해당 범위에서 감지가 없었거나 위치 정보가 부족한 기록입니다.")
+                    if unavailable:
+                        st.caption(f"FIRMS 제공 기간 밖인 UTC 날짜 {len(unavailable)}일은 기록 판정에서 제외했습니다.")
                 else:
                     st.info("선택한 조건에 표시할 산불 기록이 없습니다.")
                 render_safety_pagination(pagination)
@@ -146,7 +195,7 @@ def render_timeline(frame, region, mode, map_days, cached_firms):
     with right:
         st.markdown("#### 위성 열감지 기록")
         if selected_event:
-            render_thermal_records(selected_event, location)
+            render_thermal_records(selected_event, location, selected_matches, unavailable)
         else:
             st.info("왼쪽에서 공식 산불 기록을 선택하세요.")
     if selected_event:

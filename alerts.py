@@ -9,13 +9,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from firms_data import FirmsError, REGIONS, fetch_firms
-from korea_regions import district_address
+from korea_regions import district_address, district_names
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / ".firescope" / "monitor.db"
 POLL_SECONDS = 15 * 60
 MAX_AGE_SECONDS = 6 * 60 * 60
 NEARBY_KM = 3
+DISTRICTS = district_names()
 
 
 def connect():
@@ -54,20 +55,21 @@ def watches():
 
 
 def save_regions(regions):
-    selected = set(regions) & set(REGIONS)
+    selected = set(regions) & set(DISTRICTS)
     db = connect()
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
-            for region in REGIONS:
-                row = db.execute("SELECT enabled FROM watches WHERE region=?", (region,)).fetchone()
-                if region in selected and (row is None or not row["enabled"]):
+            existing = {row["region"]: row["enabled"] for row in db.execute("SELECT region, enabled FROM watches")}
+            for region in selected:
+                if not existing.get(region):
                     db.execute("""
                         INSERT INTO watches(region, enabled, initialized) VALUES (?, 1, 0)
                         ON CONFLICT(region) DO UPDATE SET enabled=1, initialized=0,
                         last_attempt=NULL, last_success=NULL, error=NULL
                     """, (region,))
-                elif region not in selected and row and row["enabled"]:
+            for region, enabled in existing.items():
+                if enabled and region not in selected:
                     db.execute("UPDATE watches SET enabled=0 WHERE region=?", (region,))
     finally:
         db.close()
@@ -80,43 +82,47 @@ def distance_km(lat1, lon1, lat2, lon2):
     return 6371 * 2 * math.asin(min(1, math.sqrt(h)))
 
 
-def poll_region(region, force=False):
-    if region not in REGIONS:
-        return None
+def _claim_due_regions(regions, force):
     now = time.time()
+    due = []
+    interval = 60 if force else POLL_SECONDS
     db = connect()
     try:
-        # Claim the next poll so the dashboard and worker do not poll together.
         with db:
             db.execute("BEGIN IMMEDIATE")
-            watch = db.execute("SELECT * FROM watches WHERE region=? AND enabled=1", (region,)).fetchone()
-            if not watch:
-                return None
-            interval = 60 if force else POLL_SECONDS
-            if watch["last_attempt"] and now - watch["last_attempt"] < interval:
-                return None
-            db.execute("UPDATE watches SET last_attempt=? WHERE region=?", (now, region))
-            initialized = bool(watch["initialized"])
-        load_dotenv(ROOT / ".env")
-        try:
-            frame = fetch_firms(os.getenv("FIRMS_MAP_KEY", "").strip(), REGIONS[region], 2)
-        except FirmsError as exc:
-            with db:
-                db.execute("UPDATE watches SET error=? WHERE region=?", (str(exc), region))
-            return {"region": region, "error": str(exc)}
+            for region in regions:
+                watch = db.execute("SELECT * FROM watches WHERE region=? AND enabled=1", (region,)).fetchone()
+                if not watch or (watch["last_attempt"] and now - watch["last_attempt"] < interval):
+                    continue
+                db.execute("UPDATE watches SET last_attempt=? WHERE region=?", (now, region))
+                due.append((region, bool(watch["initialized"])))
+    finally:
+        db.close()
+    return now, due
 
-        created = 0
+
+def _process_region(region, frame, initialized, now):
+    if frame.empty:
+        region_frame = frame
+    elif "district" in frame:
+        region_frame = frame.loc[frame["district"] == region]
+    else:
+        region_frame = frame.loc[
+            [district_address(float(row.latitude), float(row.longitude)) == region
+             for row in frame.itertuples()]
+        ]
+    created = 0
+    db = connect()
+    try:
         with db:
             db.execute("BEGIN IMMEDIATE")
             active = db.execute("SELECT enabled FROM watches WHERE region=?", (region,)).fetchone()
             if not active or not active["enabled"]:
                 return None
-            if not frame.empty:
-                for _, row in frame.sort_values("observed_utc").iterrows():
+            if not region_frame.empty:
+                for _, row in region_frame.sort_values("observed_utc").iterrows():
                     observed = row["observed_utc"].timestamp()
                     lat, lon = float(row["latitude"]), float(row["longitude"])
-                    if district_address(lat, lon) is None:
-                        continue
                     satellite = str(row["satellite"])
                     observation_id = f"{satellite}|{int(observed)}|{lat:.5f}|{lon:.5f}"
                     inserted = db.execute(
@@ -150,11 +156,43 @@ def poll_region(region, force=False):
         db.close()
 
 
-def poll_enabled(force=False):
-    return [
-        result for region, watch in watches().items() if watch["enabled"]
-        for result in [poll_region(region, force=force)] if result is not None
+def poll_region(region, force=False):
+    if region not in DISTRICTS:
+        return None
+    results = poll_enabled(force=force, regions=[region])
+    return results[0] if results else None
+
+
+def poll_enabled(force=False, regions=None):
+    state = watches()
+    selected = list(regions) if regions is not None else [
+        region for region, watch in state.items() if watch["enabled"] and region in DISTRICTS
     ]
+    selected = [region for region in selected if region in DISTRICTS]
+    now, due = _claim_due_regions(selected, force)
+    if not due:
+        return []
+    load_dotenv(ROOT / ".env")
+    try:
+        frame = fetch_firms(os.getenv("FIRMS_MAP_KEY", "").strip(), REGIONS["한반도 남부"], 2)
+    except FirmsError as exc:
+        db = connect()
+        try:
+            with db:
+                db.executemany("UPDATE watches SET error=? WHERE region=?", [(str(exc), region) for region, _ in due])
+        finally:
+            db.close()
+        return [{"region": region, "error": str(exc)} for region, _ in due]
+    if not frame.empty:
+        frame = frame.copy()
+        frame["district"] = [district_address(float(row.latitude), float(row.longitude))
+                             for row in frame.itertuples()]
+    results = []
+    for region, initialized in due:
+        result = _process_region(region, frame, initialized, now)
+        if result is not None:
+            results.append(result)
+    return results
 
 
 def recent_events(limit=30):

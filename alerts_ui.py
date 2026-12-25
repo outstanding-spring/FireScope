@@ -4,9 +4,8 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 from alerts import (
-    acknowledge, poll_enabled, recent_events, save_regions, watches, worker_is_active,
+    DISTRICTS, acknowledge, poll_enabled, recent_events, save_regions, watches, worker_is_active,
 )
-from firms_data import REGIONS
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -17,18 +16,26 @@ def format_time(value):
 
 @st.fragment(run_every=60)
 def render_alerts():
-    st.subheader("산불 조기 경보")
-    st.caption("새로운 위성 열 이상 관측을 확인 대상으로 알려드립니다. 산불 확정 정보는 아닙니다.")
+    st.subheader("위성 신규 관측 감시")
+    st.caption("15분마다 확인해 최근 6시간 내 신뢰도 보통·높음인 새 위성 관측을 알립니다. 산불 확정 경보가 아닙니다.")
     state = watches()
-    enabled = [region for region in REGIONS if state.get(region, {}).get("enabled")]
+    enabled = [region for region in DISTRICTS if state.get(region, {}).get("enabled")]
+    legacy_enabled = [region for region, watch in state.items()
+                      if watch.get("enabled") and region not in DISTRICTS]
     with st.expander("감시 지역 설정", expanded=not bool(enabled)):
-        selected = st.multiselect("감시할 지역", list(REGIONS), default=enabled, key="watch_regions")
+        selected = st.multiselect(
+            "감시할 시·군·구", list(DISTRICTS), default=enabled, key="watch_districts",
+            placeholder="시·군·구 이름을 입력해 검색하세요",
+            help="행정구역 경계에 들어오는 NOAA-21 관측만 선택한 지역의 감시 기록으로 처리합니다.",
+        )
         if st.button("감시 설정 저장", key="save_watches"):
             save_regions(selected)
             state = watches()
-            enabled = [region for region in REGIONS if state.get(region, {}).get("enabled")]
+            enabled = [region for region in DISTRICTS if state.get(region, {}).get("enabled")]
             st.success("감시 설정을 저장했습니다.")
-        st.caption("15분마다 조회합니다. 처음 조회한 기록은 기준으로 저장하고 이후 새 관측부터 알립니다.")
+        if legacy_enabled:
+            st.info("이전 광역 단위 감시 설정이 남아 있습니다. 시·군·구를 선택해 저장하면 새 설정으로 전환합니다.")
+        st.caption("15분마다 NOAA-21 전국 관측을 한 번 조회한 뒤 선택한 시·군·구 경계로 분류합니다. 처음 조회는 기준 기록으로 저장하고 이후 새 관측부터 알립니다.")
 
     results = poll_enabled()
     for result in results:
@@ -39,12 +46,15 @@ def render_alerts():
         st.caption("독립 감시 작업 실행 중 · 대시보드를 닫아도 작업이 유지되는 동안 조회합니다.")
     else:
         st.caption("대시보드가 열려 있는 동안 조회합니다. 독립 감시는 monitor.py를 실행하세요.")
-    for region in enabled:
-        watch = state.get(region, {})
-        if watch.get("error"):
-            st.error(f"{region} · {watch['error']}")
-        else:
-            st.caption(f"{region} · 마지막 정상 조회 {format_time(watch.get('last_success'))} KST")
+    if enabled:
+        st.caption(f"{len(enabled)}개 시·군·구 감시 중")
+        with st.expander("지역별 감시 상태"):
+            for region in enabled:
+                watch = state.get(region, {})
+                if watch.get("error"):
+                    st.error(f"{region} · {watch['error']}")
+                else:
+                    st.caption(f"{region} · 마지막 정상 조회 {format_time(watch.get('last_success'))} KST")
     if enabled and st.button("감시 데이터 새로 조회", key="poll_watches"):
         poll_enabled(force=True)
         st.rerun()

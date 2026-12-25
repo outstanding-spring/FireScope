@@ -6,6 +6,16 @@ from pathlib import Path
 
 
 @lru_cache(maxsize=1)
+def district_names():
+    """Return the bundled administrative district names used by point lookup."""
+    path = Path(__file__).parent / "data" / "kr_sig.geojson"
+    with path.open(encoding="utf-8") as source:
+        features = json.load(source)["features"]
+    return tuple(sorted({feature["properties"]["FULL_NM"] for feature in features
+                         if feature.get("properties", {}).get("FULL_NM")}))
+
+
+@lru_cache(maxsize=1)
 def _districts():
     path = Path(__file__).parent / "data" / "kr_sig.geojson"
     with path.open(encoding="utf-8") as source:
