@@ -143,7 +143,9 @@ def nearby_capture_count(frame, latitude, longitude, radius_m=NEARBY_MERGE_METER
 with st.sidebar:
     st.markdown('<div class="brand"><span class="service-mark"></span> FireScope</div><div class="brandnote">산림재난 위성정보</div>', unsafe_allow_html=True)
     st.subheader("조회 설정")
-    mode = st.radio("데이터 모드", ["NASA 실측", "저장된 관측", "화면 예시"], horizontal=False, key="data_mode")
+    default_mode = 0 if os.getenv("FIRMS_MAP_KEY", "").strip() else 2
+    mode = st.radio("데이터 모드", ["NASA 실측", "저장된 관측", "화면 예시"],
+                    index=default_mode, horizontal=False, key="data_mode")
     snapshots = sorted(Path("data").glob("*/metadata.json"), reverse=True)
     selected_snapshot = None
     if mode == "저장된 관측" and snapshots:
