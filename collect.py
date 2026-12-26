@@ -27,7 +27,7 @@ def main():
     frame.to_csv(directory / "observations.csv", index=False, encoding="utf-8-sig")
     metadata = {
         "collected_utc": stamp.isoformat(),
-        "source": "NASA FIRMS VIIRS_NOAA20_NRT",
+        "source": "NASA FIRMS VIIRS_NOAA21_NRT",
         "region": args.region,
         "bounds_west_south_east_north": REGIONS[args.region],
         "days": args.days,

@@ -20,6 +20,7 @@ from location_ui import browser_location
 from carousel_ui import observation_carousel
 from alerts import distance_km
 from observation_timeline import observation_timeline
+from snapshot_store import load_fresh_api_cache, save_api_cache
 
 RED_FRP_THRESHOLD = 9.0
 FOCUSED_MAP_ZOOM = 14
@@ -27,6 +28,11 @@ KOREA_MAP_BOUNDS = [[33.0, 124.5], [38.7, 132.0]]
 NEARBY_MERGE_METERS = 2000 * 0.3048
 
 load_dotenv()
+try:
+    for secret_name, secret_value in st.secrets.items():
+        os.environ.setdefault(secret_name, str(secret_value))
+except st.errors.StreamlitSecretNotFoundError:
+    pass
 st.set_page_config(page_title="FireScope | 산불 모니터링", page_icon="🛰️", layout="wide")
 
 st.markdown("""
@@ -69,8 +75,20 @@ html, body, [data-testid="stAppViewContainer"] {font-family:'Noto Sans KR','Malg
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def cached_firms(key, bounds, days, source="VIIRS_NOAA21_NRT"):
-    return fetch_firms(key, bounds, days, source)
+def cached_firms(key, bounds, days, region, source="VIIRS_NOAA21_NRT"):
+    persisted = load_fresh_api_cache(region, days, source)
+    if persisted is not None:
+        return persisted[0]
+    frame = fetch_firms(key, bounds, days, source)
+    save_api_cache(frame, region, bounds, days, source)
+    return frame
+
+
+def snapshot_label(metadata_path):
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if metadata.get("label"):
+        return metadata["label"]
+    return metadata_path.parent.name
 
 
 def focus_observation(lat, lon, observed):
@@ -149,10 +167,12 @@ with st.sidebar:
     snapshots = sorted(Path("data").glob("*/metadata.json"), reverse=True)
     selected_snapshot = None
     if mode == "저장된 관측" and snapshots:
-        selected_snapshot = st.selectbox("수집 기록", snapshots, format_func=lambda p: p.parent.name)
+        selected_snapshot = st.selectbox("수집 기록", snapshots, format_func=snapshot_label)
         snapshot_meta = json.loads(selected_snapshot.read_text(encoding="utf-8"))
         region, days = snapshot_meta["region"], snapshot_meta["days"]
-        st.caption(f"{region} · {days}일 조회 · {snapshot_meta['collected_utc']} UTC 수집")
+        kind = "API 캐시" if snapshot_meta.get("storage_type") == "api_cache" else "수집 기록"
+        collected = pd.Timestamp(snapshot_meta["collected_utc"]).tz_convert("Asia/Seoul")
+        st.caption(f"{kind} · {region} · {days}일 조회 · {collected:%Y-%m-%d %H:%M} KST 저장")
     else:
         region = st.selectbox("관심 지역", list(REGIONS), key="region_select")
         days = st.radio("조회 기간", [1, 3, 7, 10], index=3, horizontal=True,
@@ -182,7 +202,7 @@ else:
     key = os.getenv("FIRMS_MAP_KEY", "").strip()
     try:
         with st.spinner("NASA FIRMS 데이터를 불러오는 중입니다."):
-            frame = cached_firms(key, bounds, days)
+            frame = cached_firms(key, bounds, days, region)
     except FirmsError as exc:
         error = str(exc)
 
